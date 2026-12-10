@@ -136,6 +136,17 @@ hr{border:0;border-top:1px solid var(--line);margin:18px 0}
 }
 footer{text-align:center;color:var(--mute);font-size:12px;padding:10px 0 30px}
 .hide{display:none!important}
+.btn.acc{background:var(--acc);color:#1d1606}
+.ed-btn{margin-top:6px;width:100%}
+.modal{position:fixed;inset:0;background:rgba(22,33,58,.55);z-index:60;display:flex;align-items:flex-start;justify-content:center;padding:30px 14px;overflow:auto}
+.modal .card{width:100%;max-width:640px}
+.modal h2{font-size:18px}
+.modal .row3{display:grid;grid-template-columns:28px 1fr 1fr 70px;gap:8px;align-items:center;margin-top:8px}
+.modal .row3 b{font-size:13px;color:var(--ink2)}
+.modal .row3 span{font-size:13px;color:var(--ink2);text-align:right}
+.modal .acoes{display:flex;gap:8px;justify-content:flex-end;margin-top:18px}
+.modal fieldset{border:1px solid var(--line);border-radius:10px;padding:4px 14px 14px;margin:16px 0 0}
+.modal legend{font-size:12px;font-weight:700;color:var(--ink2);padding:0 6px;text-transform:uppercase;letter-spacing:.05em}
 .anos{display:inline-flex;border:1px solid #cdd3de;border-radius:8px;overflow:hidden;margin-top:4px}
 .ano-b{font:inherit;font-weight:700;font-size:14px;border:0;background:#fff;color:var(--ink2);padding:8px 18px;cursor:pointer}
 .ano-b + .ano-b{border-left:1px solid #cdd3de}
@@ -305,6 +316,13 @@ const Demo = {
         periodos:b.periodos, total:v.total, obs:b.obs, status:'Pendente', comentario:''});
       this.save();
       return {ok:true, protocolo:x.protocolo, atualizado};
+    }
+    if (b.acao==='editar'){
+      if (b.chave!==this.chaveDemo) return {ok:false, erro:'Chave inválida.'};
+      const x = L.find(r=>r.protocolo===b.protocolo); if (!x) return {ok:false, erro:'Pedido não encontrado.'};
+      const v = validar(b.periodos, false); if (v.erros.length) return {ok:false, erro:v.erros[0]};
+      Object.assign(x, {periodos:b.periodos, total:v.total, obs:b.obs, cc:b.cc, codigo:b.codigo, admissao:b.admissao, aqIni:b.aqIni, aqFim:b.aqFim, folga1:b.folga1, folga2:b.folga2, editadoEm:new Date().toLocaleString('pt-BR')});
+      this.save(); return {ok:true};
     }
     if (b.acao==='status'){
       if (b.chave!==this.chaveDemo) return {ok:false, erro:'Chave inválida.'};
@@ -619,6 +637,7 @@ function painelGestor(){
       <div><label>Status</label><select id="g-st">${op(STATUS,A.f.status)}</select></div>
       <div class="grow"><label>Buscar</label><input id="g-busca" placeholder="Nome, função ou protocolo" value="${esc(A.f.busca)}"></div>
       <button class="btn sec" id="g-atu">Atualizar</button>
+      <button class="btn acc" id="g-dp" title="Gera o Excel no modelo do Departamento Pessoal">Excel DP</button>
       <button class="btn sec" id="g-csv">Exportar CSV</button>
       <button class="btn sec" id="g-sair">Sair</button>
     </div>
@@ -640,6 +659,7 @@ function painelGestor(){
   $('#g-busca').oninput = e=>{ A.f.busca=e.target.value; renderGestor(); };
   $('#g-atu').onclick = ()=>carregarPedidos();
   $('#g-csv').onclick = exportarCSV;
+  $('#g-dp').onclick = exportarDP;
   $('#g-sair').onclick = ()=>{ sess.del('ferias-chave'); A.chave=''; telaGestor(); };
   renderGestor();
 }
@@ -688,11 +708,13 @@ function renderGestor(){
         ${p.obs?`<small class="obs">“${esc(p.obs)}”</small>`:''}${ch}</div>
       <div class="trilho">${linhasMes()}${bars}</div>
       <div class="stbox"><select data-st="${esc(p.protocolo)}">${STATUS.map(s=>`<option ${s===p.status?'selected':''}>${s}</option>`).join('')}</select>
-        <input data-com="${esc(p.protocolo)}" placeholder="Comentário" value="${esc(p.comentario)}"></div>
+        <input data-com="${esc(p.protocolo)}" placeholder="Comentário" value="${esc(p.comentario)}">
+        <button class="btn sec sm ed-btn" data-ed="${esc(p.protocolo)}">Editar</button>${p.editadoEm?`<div class="muted" style="font-size:11px;margin-top:3px">editado em ${esc(p.editadoEm)}</div>`:''}</div>
     </div>`;
   }).join('') : '<div class="muted" style="padding:12px 0">Nenhum pedido com esse filtro.</div>');
 
   $('#g-lista').querySelectorAll('[data-st]').forEach(sel=>sel.onchange=()=>salvarStatus(sel.dataset.st, {status:sel.value}));
+  $('#g-lista').querySelectorAll('[data-ed]').forEach(b=>b.onclick=()=>abrirEdicao(b.dataset.ed));
   $('#g-lista').querySelectorAll('[data-com]').forEach(inp=>{
     inp.onchange = ()=>salvarStatus(inp.dataset.com, {comentario:inp.value.trim()});
     inp.onkeydown = e=>{ if(e.key==='Enter') inp.blur(); };
@@ -708,6 +730,178 @@ async function salvarStatus(protocolo, mud){
     Object.assign(p, novo); analisar(A.pedidos); renderGestor();
     toast(`Salvo: ${p.nome} · ${novo.status}`);
   }catch(e){ toast(e.message); renderGestor(); }
+}
+
+/* ================================================================
+   EXPORTAÇÃO NO MODELO DO DEPARTAMENTO PESSOAL (modelo-dp.xlsx)
+   Preenche só as células da aba "Programação de férias" (linha 5 em diante).
+   Fórmulas, alertas, proteção e demais abas ficam como no modelo do DP.
+   ================================================================ */
+const DP = {
+  MODELO: 'modelo-dp.xlsx',
+  // centro de custo padrão por unidade e setor (o gestor pode trocar no botão Editar)
+  CC_PADRAO: {
+    'Alagoinhas': { 'Armazém': '201 - ARMAZEM - AL', 'Distribuição': '501 - ENTREGA - AL' },
+    'Serrinha':   { 'Armazém': '202 - ARMAZEM - SE', 'Distribuição': '502 - ENTREGA - SE' }
+  },
+  listaCC(unidade){
+    const [d, s] = unidade === 'Alagoinhas' ? ['1','AL'] : ['2','SE'];
+    return ['PUXADA','ARMAZEM','ADM','VENDAS','ENTREGA','ESTAGIO','JOVEM APRENDIZ'].map((n,i)=>`${i+1}0${d} - ${n} - ${s}`);
+  },
+  ccDe(p){ return p.cc || ((DP.CC_PADRAO[p.unidade]||{})[p.setor]) || ''; },
+  serial(iso){ return Math.round((Date.UTC(+iso.slice(0,4), +iso.slice(5,7)-1, +iso.slice(8,10)) - Date.UTC(1899,11,30)) / 86400000); },
+  xesc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); },
+  brd(iso){ return iso.slice(8,10)+'/'+iso.slice(5,7)+'/'+iso.slice(0,4); },
+  dias(p){ return Math.round((Date.UTC(+p.fim.slice(0,4),+p.fim.slice(5,7)-1,+p.fim.slice(8,10)) - Date.UTC(+p.ini.slice(0,4),+p.ini.slice(5,7)-1,+p.ini.slice(8,10)))/86400000)+1; },
+
+  // uma linha da planilha por colaborador (até 2 períodos nas colunas; o 3º vai em Observações)
+  linhas(pedidos){
+    return pedidos.slice().sort((a,b)=> (DP.ccDe(a)+a.nome).localeCompare(DP.ccDe(b)+b.nome,'pt-BR')).map(p=>{
+      const per = (p.periodos||[]).slice().sort((x,y)=>x.ini<y.ini?-1:1);
+      const obs = [`Sistema: ${p.protocolo} · ${p.status||'Pendente'}`];
+      if (per[2]) obs.push(`3º período: ${DP.brd(per[2].ini)} a ${DP.brd(per[2].fim)} (${DP.dias(per[2])} dias)`);
+      if (p.obs) obs.push(`Obs.: ${p.obs}`);
+      const cod = String(p.codigo||'').trim();
+      const dt = v => /^\d{4}-\d{2}-\d{2}$/.test(v||'') ? DP.serial(v) : '';
+      return {
+        A: DP.ccDe(p), B: /^\d+$/.test(cod) ? +cod : cod, C: String(p.nome||'').toUpperCase(),
+        D: dt(p.admissao), G: dt(p.aqIni), H: dt(p.aqFim), J: 30,
+        Q: per[0] ? (p.folga1||'') : '', R: per[0] ? (p.folga2||'') : '',
+        X: per[1] ? (p.folga1||'') : '', Y: per[1] ? (p.folga2||'') : '',
+        M: per[0] ? DP.serial(per[0].ini) : '', N: per[0] ? DP.dias(per[0]) : '',
+        T: per[1] ? DP.serial(per[1].ini) : '', U: per[1] ? DP.dias(per[1]) : '',
+        AF: obs.join(' · ')
+      };
+    });
+  },
+
+  celula(ref, attrs, val){
+    attrs = attrs.replace(/\s+t="[^"]*"/,'');
+    if (val === '' || val == null) return `<c r="${ref}"${attrs}/>`;
+    if (typeof val === 'number') return `<c r="${ref}"${attrs}><v>${val}</v></c>`;
+    return `<c r="${ref}"${attrs} t="inlineStr"><is><t xml:space="preserve">${DP.xesc(val)}</t></is></c>`;
+  },
+
+  preencherAba(xml, linhas){
+    const porLinha = {}; linhas.forEach((L,i)=>porLinha[5+i]=L);
+    return xml.replace(/<row r="(\d+)"[^>]*>[\s\S]*?<\/row>/g, (rowXml, r) => {
+      const L = porLinha[r]; if (!L) return rowXml;
+      return rowXml.replace(/<c r="([A-Z]+)(\d+)"([^>]*?)(\/>|>[\s\S]*?<\/c>)/g, (cel, col, rr, attrs) =>
+        Object.prototype.hasOwnProperty.call(L, col) ? DP.celula(col+rr, attrs, L[col]) : cel);
+    });
+  },
+
+  // gera o arquivo; JSZip e o conteúdo do modelo (ArrayBuffer) vêm de fora para dar para testar
+  async gerar(JSZipLib, modeloBuf, pedidos, unidade){
+    if (pedidos.length > 396) throw new Error('O modelo do DP aceita até 396 linhas.');
+    const zip = await JSZipLib.loadAsync(modeloBuf);
+    const caminho = 'xl/worksheets/sheet2.xml';   // aba "Programação de férias"
+    const xml = await zip.file(caminho).async('string');
+    zip.file(caminho, DP.preencherAba(xml, DP.linhas(pedidos)));
+    if (unidade === 'Alagoinhas') {   // modelo é de Serrinha: troca títulos e centros de custo
+      let sst = await zip.file('xl/sharedStrings.xml').async('string');
+      sst = sst.replace(/\b([1-7])02 - ([A-ZÇÃÉÍÓÚ ]+?) - SE\b/g, (m,d,n)=>`${d}01 - ${n} - AL`).replace(/Serrinha \(SE\)/g, 'Alagoinhas (AL)');
+      zip.file('xl/sharedStrings.xml', sst);
+    }
+    return zip.generateAsync({ type: (typeof Blob !== 'undefined' && typeof window !== 'undefined') ? 'blob' : 'nodebuffer',
+      compression: 'DEFLATE', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+  }
+};
+
+/* ---------- Edição pelo gestor ---------- */
+const DIAS_SEMANA = ['Domingo','Segunda','Terça','Quarta','Quinta','Sexta','Sábado'];
+function abrirEdicao(protocolo){
+  const p = A.pedidos.find(x=>x.protocolo===protocolo); if (!p) return;
+  const per = [0,1,2].map(i=>p.periodos[i]||{ini:'',fim:''});
+  const ccs = DP.listaCC(p.unidade);
+  const ccAtual = DP.ccDe(p);
+  const selDia = (id,v) => `<select id="${id}"><option value="">-</option>${DIAS_SEMANA.map(d=>`<option ${d===v?'selected':''}>${d}</option>`).join('')}</select>`;
+  const m = document.createElement('div'); m.className='modal'; m.id='modal-ed';
+  m.innerHTML = `<div class="card">
+    <h2>Editar férias · ${esc(p.nome)}</h2>
+    <div class="muted">${esc(p.unidade)} · ${esc(p.funcao||'')} (${esc(p.setor)}) · ${esc(p.protocolo)} · ano ${CONFIG.ANO}</div>
+    <fieldset><legend>Períodos de gozo</legend>
+      ${per.map((x,i)=>`<div class="row3"><b>${i+1}º</b><input type="date" id="ed-i${i}" value="${x.ini}" min="${CONFIG.ANO}-01-01" max="${CONFIG.ANO}-12-31"><input type="date" id="ed-f${i}" value="${x.fim}" min="${CONFIG.ANO}-01-01" max="${CONFIG.ANO}-12-31"><span id="ed-d${i}"></span></div>`).join('')}
+      <div class="msgs" id="ed-msgs"></div>
+    </fieldset>
+    <fieldset><legend>Dados para o DP (opcional)</legend>
+      <div class="row2">
+        <div><label>Centro de custo</label><select id="ed-cc">${ccs.map(c=>`<option ${c===ccAtual?'selected':''}>${c}</option>`).join('')}</select></div>
+        <div><label>Código (matrícula)</label><input id="ed-cod" maxlength="20" value="${esc(p.codigo||'')}"></div>
+      </div>
+      <div class="row2">
+        <div><label>Início do período aquisitivo</label><input type="date" id="ed-aqi" value="${p.aqIni||''}"></div>
+        <div><label>Fim do período aquisitivo</label><input type="date" id="ed-aqf" value="${p.aqFim||''}"></div>
+      </div>
+      <div class="row2">
+        <div><label>Admissão</label><input type="date" id="ed-adm" value="${p.admissao||''}"></div>
+        <div class="row2"><div><label>Folga 1 (DSR)</label>${selDia('ed-dsr1',p.folga1)}</div><div><label>Folga 2 (DSR)</label>${selDia('ed-dsr2',p.folga2)}</div></div>
+      </div>
+    </fieldset>
+    <label>Observação</label><textarea id="ed-obs" maxlength="500">${esc(p.obs||'')}</textarea>
+    <div class="acoes"><button class="btn sec" id="ed-cancelar">Cancelar</button><button class="btn" id="ed-salvar">Salvar alterações</button></div>
+  </div>`;
+  document.body.appendChild(m);
+  const lerPer = () => [0,1,2].map(i=>({ini:$('#ed-i'+i).value, fim:$('#ed-f'+i).value})).filter(x=>x.ini||x.fim);
+  const checar = () => {
+    const ps = lerPer(); const erros = [];
+    ps.forEach((x,i)=>{ if(!x.ini||!x.fim) erros.push('Preencha início e fim de cada período usado.'); else if (x.fim<x.ini) erros.push('O fim não pode ser antes do início.'); });
+    [0,1,2].forEach(i=>{ const a=$('#ed-i'+i).value, b=$('#ed-f'+i).value; $('#ed-d'+i).textContent = a&&b&&b>=a ? nDias({ini:a,fim:b})+' dias' : ''; });
+    const ok = ps.filter(x=>x.ini&&x.fim&&x.fim>=x.ini).sort((a,b)=>a.ini<b.ini?-1:1);
+    for (let i=1;i<ok.length;i++) if (ok[i].ini<=ok[i-1].fim) erros.push('Há períodos sobrepostos.');
+    const v = validar(ok, false);
+    const todos = [...new Set([...erros, ...v.erros])];
+    $('#ed-msgs').innerHTML = todos.map(t=>`<div class="msg erro">${esc(t)}</div>`).join('') + (todos.length?'':v.avisos.map(t=>`<div class="msg aviso">${esc(t)}</div>`).join(''));
+    $('#ed-salvar').disabled = todos.length>0;
+    return {ok: todos.length===0, periodos: ok};
+  };
+  m.querySelectorAll('input,select').forEach(el=>el.addEventListener('input', checar));
+  $('#ed-aqi').addEventListener('change', ()=>{ const a=$('#ed-aqi').value; if(a && !$('#ed-aqf').value){ const d=new Date(Date.UTC(+a.slice(0,4)+1,+a.slice(5,7)-1,+a.slice(8,10))-DAY); $('#ed-aqf').value=iso(d.getTime()); } });
+  const fechar = ()=>m.remove();
+  $('#ed-cancelar').onclick = fechar;
+  m.addEventListener('click', e=>{ if(e.target===m) fechar(); });
+  $('#ed-salvar').onclick = async ()=>{
+    const c = checar(); if (!c.ok) return;
+    const dados = { periodos:c.periodos, obs:$('#ed-obs').value.trim(), cc:$('#ed-cc').value, codigo:$('#ed-cod').value.trim(),
+      admissao:$('#ed-adm').value, aqIni:$('#ed-aqi').value, aqFim:$('#ed-aqf').value, folga1:$('#ed-dsr1').value, folga2:$('#ed-dsr2').value };
+    const b=$('#ed-salvar'); b.disabled=true; b.textContent='Salvando...';
+    try{
+      const r = await API.post({acao:'editar', chave:A.chave, protocolo, ...dados});
+      if (!r || !r.ok) throw new Error((r&&r.erro)||'Não foi possível salvar.');
+      Object.assign(p, dados, {total: c.periodos.reduce((s,x)=>s+nDias(x),0), editadoEm: new Date().toLocaleString('pt-BR').slice(0,17).replace(',','')});
+      fechar(); analisar(A.pedidos); renderGestor(); toast(`Férias de ${p.nome} atualizadas.`);
+    }catch(e){ toast(e.message); b.disabled=false; b.textContent='Salvar alterações'; }
+  };
+  checar();
+}
+
+/* ---------- Excel no modelo do DP ---------- */
+function carregarJSZip(){
+  if (window.JSZip) return Promise.resolve(window.JSZip);
+  const urls = ['https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js','https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js'];
+  return urls.reduce((p,u)=>p.catch(()=>new Promise((ok,erro)=>{ const s=document.createElement('script'); s.src=u; s.onload=()=>window.JSZip?ok(window.JSZip):erro(); s.onerror=erro; document.head.appendChild(s); })), Promise.reject());
+}
+async function exportarDP(){
+  const b = $('#g-dp'); const txt = b.textContent; b.disabled = true; b.textContent = 'Gerando...';
+  try{
+    const JSZipLib = await carregarJSZip().catch(()=>{ throw new Error('Não foi possível carregar o gerador de Excel. Verifique a internet.'); });
+    const r = await fetch(DP.MODELO, {cache:'no-cache'});
+    if (!r.ok) throw new Error('Modelo do DP (modelo-dp.xlsx) não encontrado no site.');
+    const modelo = await r.arrayBuffer();
+    // usa os filtros da tela; sem filtro de status, leva todos menos os recusados
+    const base = filtrados().filter(p=>A.f.status ? true : p.status!=='Recusado');
+    const unidades = A.f.unidade ? [A.f.unidade] : CONFIG.UNIDADES.filter(u=>base.some(p=>p.unidade===u));
+    if (!unidades.length){ toast('Nenhum pedido para exportar com esse filtro.'); return; }
+    for (const u of unidades){
+      const lista = base.filter(p=>p.unidade===u);
+      const blob = await DP.gerar(JSZipLib, modelo, lista, u);
+      const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+      a.download = `Programação Férias ${u} ${CONFIG.ANO}.xlsx`; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(()=>URL.revokeObjectURL(a.href), 4000);
+    }
+    toast(`Excel gerado: ${unidades.join(' e ')}.`);
+  }catch(e){ toast(e.message); }
+  finally{ b.disabled = false; b.textContent = txt; }
 }
 
 function exportarCSV(){
@@ -731,6 +925,7 @@ function rota(){
   gestor ? telaGestor() : telaColaborador();
 }
 window.addEventListener('hashchange', rota);
+document.addEventListener('keydown', e=>{ if(e.key==='Escape' && $('#modal-ed')) $('#modal-ed').remove(); });
 rota();
 </script>
 </body>
