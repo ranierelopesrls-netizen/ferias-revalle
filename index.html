@@ -833,6 +833,7 @@ function abrirEdicao(protocolo){
         <div><label>Início do período aquisitivo</label><input type="date" id="ed-aqi" value="${p.aqIni||''}"></div>
         <div><label>Fim do período aquisitivo</label><input type="date" id="ed-aqf" value="${p.aqFim||''}"></div>
       </div>
+      <div class="muted" id="ed-aqnota" style="font-size:12px;margin-top:4px"></div>
       <div class="row2">
         <div><label>Admissão</label><input type="date" id="ed-adm" value="${p.admissao||''}"></div>
         <div class="row2"><div><label>Folga 1 (DSR)</label>${selDia('ed-dsr1',p.folga1)}</div><div><label>Folga 2 (DSR)</label>${selDia('ed-dsr2',p.folga2)}</div></div>
@@ -843,6 +844,19 @@ function abrirEdicao(protocolo){
   </div>`;
   document.body.appendChild(m);
   const lerPer = () => [0,1,2].map(i=>({ini:$('#ed-i'+i).value, fim:$('#ed-f'+i).value})).filter(x=>x.ini||x.fim);
+  // período aquisitivo calculado pela admissão: o último já completo antes do 1º dia de férias marcado
+  // (sem férias marcadas, a referência é 1º de janeiro do ano escolhido)
+  let aqAuto = !p.aqIni;
+  const calcAq = () => {
+    const adm = $('#ed-adm').value; if (!/^\d{4}-\d{2}-\d{2}$/.test(adm)) return;
+    const inis = [0,1,2].map(i=>$('#ed-i'+i).value).filter(Boolean).sort();
+    const ref = inis[0] || `${CONFIG.ANO}-01-01`;
+    const y=+adm.slice(0,4), mo=+adm.slice(5,7)-1, d=+adm.slice(8,10);
+    const ini = k => iso(Date.UTC(y+k, mo, d)), fim = k => iso(Date.UTC(y+k+1, mo, d) - DAY);
+    let k = 0; while (fim(k+1) < ref) k++;
+    $('#ed-aqi').value = ini(k); $('#ed-aqf').value = fim(k);
+    $('#ed-aqnota').textContent = `Calculado pela admissão (${k+1}º período aquisitivo). Ajuste à mão se houve afastamento.`;
+  };
   const checar = () => {
     const ps = lerPer(); const erros = [];
     ps.forEach((x,i)=>{ if(!x.ini||!x.fim) erros.push('Preencha início e fim de cada período usado.'); else if (x.fim<x.ini) erros.push('O fim não pode ser antes do início.'); });
@@ -851,11 +865,20 @@ function abrirEdicao(protocolo){
     for (let i=1;i<ok.length;i++) if (ok[i].ini<=ok[i-1].fim) erros.push('Há períodos sobrepostos.');
     const v = validar(ok, false);
     const todos = [...new Set([...erros, ...v.erros])];
+    const aqf = $('#ed-aqf').value;
+    if (aqf && ok.length){
+      const prazo = iso(Date.UTC(+aqf.slice(0,4)+1, +aqf.slice(5,7)-1, +aqf.slice(8,10)));
+      if (ok[0].ini <= aqf) v.avisos.push(`As férias começam antes de completar o período aquisitivo (fim em ${br(aqf)}).`);
+      if (ok[ok.length-1].fim > prazo) v.avisos.push(`Há férias depois do prazo legal para gozar este período (${br(prazo)}). Fora do prazo, a empresa paga em dobro.`);
+    }
     $('#ed-msgs').innerHTML = todos.map(t=>`<div class="msg erro">${esc(t)}</div>`).join('') + (todos.length?'':v.avisos.map(t=>`<div class="msg aviso">${esc(t)}</div>`).join(''));
     $('#ed-salvar').disabled = todos.length>0;
     return {ok: todos.length===0, periodos: ok};
   };
   m.querySelectorAll('input,select').forEach(el=>el.addEventListener('input', checar));
+  $('#ed-adm').addEventListener('input', ()=>{ aqAuto = true; calcAq(); checar(); });
+  [0,1,2].forEach(i=>$('#ed-i'+i).addEventListener('change', ()=>{ if (aqAuto){ calcAq(); checar(); } }));
+  ['#ed-aqi','#ed-aqf'].forEach(id=>$(id).addEventListener('input', ()=>{ aqAuto = false; $('#ed-aqnota').textContent = 'Período aquisitivo ajustado à mão.'; }));
   $('#ed-aqi').addEventListener('change', ()=>{ const a=$('#ed-aqi').value; if(a && !$('#ed-aqf').value){ const d=new Date(Date.UTC(+a.slice(0,4)+1,+a.slice(5,7)-1,+a.slice(8,10))-DAY); $('#ed-aqf').value=iso(d.getTime()); } });
   const fechar = ()=>m.remove();
   $('#ed-cancelar').onclick = fechar;
